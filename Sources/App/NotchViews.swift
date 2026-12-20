@@ -16,6 +16,7 @@ enum Style {
     static let timer = Color(red: 1.0, green: 0.62, blue: 0.2)
     static let airDrop = Color(red: 0.35, green: 0.65, blue: 1)
     static let now = Color(red: 1, green: 0.27, blue: 0.23)
+    static let charge = Color(red: 0.2, green: 0.86, blue: 0.4)
 }
 
 /// True when drawing still images for the README, where AppKit-backed views can't be captured.
@@ -87,34 +88,42 @@ struct NotchRootView: View {
         let open = model.isOpen
         let size = model.currentSize
         let top: CGFloat = open ? 10 : 6
-        let bottom: CGFloat = open ? 24 : 10
+        let bottom: CGFloat = open ? 24 : (model.peek && model.power == nil ? 16 : 10)
         let pill = open ? nil : model.pill
 
         ZStack(alignment: .top) {
             NotchShape(topRadius: top, bottomRadius: bottom)
                 .fill(Color.black)
                 .frame(width: size.width + top * 2, height: size.height)
-                .shadow(color: .black.opacity(open ? 0.45 : 0), radius: 16, y: 8)
+                .shadow(color: open ? .black.opacity(0.45) : (glow?.opacity(0.55) ?? .clear),
+                        radius: open ? 16 : 9, y: open ? 8 : 2)
 
             ZStack(alignment: .top) {
-                // The album's color glows softly behind the music page.
-                if open, model.page == .music, media.hasTrack, let tint = media.tint {
-                    RadialGradient(colors: [Color(nsColor: tint).opacity(0.42), Color(nsColor: tint).opacity(0)],
-                                   center: UnitPoint(x: (NotchModel.padding + 42) / size.width,
-                                                     y: (model.notch.height + NotchModel.gap + 46) / size.height),
-                                   startRadius: 0, endRadius: 280)
+                // The album's colors drift softly behind the music page.
+                if open, model.page == .music, media.hasTrack, !media.palette.isEmpty {
+                    Aurora(colors: media.palette, intensity: 0.34, bottomRadius: bottom)
                         .transition(.opacity)
                 }
                 if open {
                     DrawerContent(model: model, media: media, prefs: prefs, tray: model.tray,
                                   camera: model.camera, timer: timer)
                         .transition(.asymmetric(
-                            insertion: .opacity.combined(with: .scale(scale: 0.94, anchor: .top))
-                                .animation(.easeOut(duration: 0.22).delay(0.08)),
-                            removal: .opacity.animation(.easeIn(duration: 0.08))))
-                } else if model.showsLiveActivity {
-                    LiveActivity(media: media, notchWidth: model.notch.width)
+                            insertion: .opacity.combined(with: .scale(scale: 0.94, anchor: .top)).combined(with: .blur(10))
+                                .animation(.easeOut(duration: 0.28).delay(0.06)),
+                            removal: .opacity.combined(with: .blur(6)).animation(.easeIn(duration: 0.1))))
+                } else if let power = model.power {
+                    PowerActivity(power: power, notchWidth: model.notch.width)
                         .transition(.opacity)
+                } else if model.showsLiveActivity || model.peek {
+                    VStack(spacing: 0) {
+                        LiveActivity(media: media, notchWidth: model.notch.width)
+                            .frame(height: model.notch.height)
+                        if model.peek {
+                            SongPeek(media: media)
+                                .transition(.blur(6).combined(with: .opacity).animation(.easeOut(duration: 0.3).delay(0.08)))
+                        }
+                    }
+                    .transition(.opacity)
                 }
             }
             .frame(width: size.width, height: size.height, alignment: .top)
@@ -132,7 +141,40 @@ struct NotchRootView: View {
         .animation(.drawerOpen, value: size)
         .animation(.drawerOpen, value: pill)
         .animation(.easeInOut(duration: 0.6), value: media.tint)
+        .animation(.easeInOut(duration: 0.6), value: glow)
         .environment(\.colorScheme, .dark)
+    }
+
+    /// The closed notch glows a little: green while charging, the album's color while music plays.
+    private var glow: Color? {
+        if model.isOpen { return nil }
+        if let power = model.power { return PowerActivity.color(for: power) }
+        if model.showsLiveActivity || model.peek, let color = media.palette.first ?? media.tint {
+            return Color(nsColor: color)
+        }
+        return nil
+    }
+}
+
+/// Under the notch for a moment when a new song starts: its name and artist.
+struct SongPeek: View {
+    @ObservedObject var media: MediaController
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(media.title)
+                .font(.system(size: 12, weight: .bold))
+                .lineLimit(1)
+                .layoutPriority(1)
+            Text(media.artist)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Style.secondary)
+                .lineLimit(1)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity)
+        .frame(height: NotchModel.peekHeight - 6)
     }
 }
 
@@ -154,20 +196,151 @@ struct LiveActivity: View {
     }
 }
 
+/// Just plugged in (or running low): the battery filling up on the left, the charge rolling
+/// up on the right, and the notch glowing in the same color.
+struct PowerActivity: View {
+    let power: PowerFlash
+    let notchWidth: CGFloat
+    @Environment(\.isStill) private var isStill
+    @State private var filled = false
+
+    var body: some View {
+        let done = filled || isStill
+        HStack(spacing: 0) {
+            BatteryGlyph(level: done ? Double(power.percent) / 100 : 0.02, color: tint, bolt: power.pluggedIn && done)
+                .frame(width: NotchModel.powerSide, alignment: .center)
+            Spacer(minLength: notchWidth)
+            Text("\(done ? power.percent : 0)%")
+                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .contentTransition(.numericText(value: Double(done ? power.percent : 0)))
+                .foregroundStyle(tint)
+                .frame(width: NotchModel.powerSide, alignment: .center)
+        }
+        .frame(maxHeight: .infinity)
+        .onAppear { withAnimation(.spring(response: 1.0, dampingFraction: 0.9).delay(0.15)) { filled = true } }
+    }
+
+    private var tint: Color { Self.color(for: power) }
+
+    static func color(for power: PowerFlash) -> Color {
+        power.pluggedIn ? Style.charge : (power.percent <= 10 ? Style.now : Style.timer)
+    }
+}
+
+struct BatteryGlyph: View {
+    let level: Double
+    let color: Color
+    let bolt: Bool
+
+    var body: some View {
+        HStack(spacing: 1.5) {
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 1.8, style: .continuous)
+                    .fill(LinearGradient(colors: [color.opacity(0.7), color], startPoint: .leading, endPoint: .trailing))
+                    .frame(width: max(1.5, 20 * CGFloat(min(1, max(0, level)))), height: 8)
+                    .padding(.leading, 2)
+            }
+            .frame(width: 24, height: 12)
+            .overlay {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 8, weight: .heavy))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.7), radius: 1)
+                    .scaleEffect(bolt ? 1 : 0.2)
+                    .opacity(bolt ? 1 : 0)
+            }
+            RoundedRectangle(cornerRadius: 1).fill(Color.white.opacity(0.35)).frame(width: 1.5, height: 4)
+        }
+    }
+}
+
+/// Four bars that bounce while music plays. macOS's graphics system moves them on its own,
+/// so the app doesn't wake up for every frame.
 struct Equalizer: View {
     let playing: Bool
     let color: Color
+    @Environment(\.isStill) private var isStill
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !playing)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
+        if isStill {
             HStack(alignment: .center, spacing: 2) {
-                ForEach(0..<4, id: \.self) { i in
-                    let wave = (sin(t * (5.2 + Double(i) * 1.7) + Double(i) * 1.3) + 1) / 2
-                    Capsule()
-                        .fill(color)
-                        .frame(width: 2.5, height: playing ? 3 + 9 * wave : 3)
+                ForEach([0.45, 1, 0.3, 0.7], id: \.self) { level in
+                    Capsule().fill(color).frame(width: 2.5, height: 3 + 9 * level)
                 }
+            }
+        } else {
+            EqualizerBars(playing: playing, color: NSColor(color))
+        }
+    }
+}
+
+private struct EqualizerBars: NSViewRepresentable {
+    let playing: Bool
+    let color: NSColor
+
+    func makeNSView(context: Context) -> EqualizerView { EqualizerView() }
+    func updateNSView(_ view: EqualizerView, context: Context) { view.update(playing: playing, color: color) }
+}
+
+final class EqualizerView: NSView {
+    private let bars = (0..<4).map { _ in CALayer() }
+    private var animating = false
+    private static let rest: CGFloat = 0.25
+    private static let periods: [CFTimeInterval] = [0.43, 0.57, 0.36, 0.5]
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        for bar in bars {
+            bar.cornerRadius = 1.25
+            bar.transform = CATransform3DMakeScale(1, Self.rest, 1)
+            layer?.addSublayer(bar)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let width: CGFloat = 2.5, spacing: CGFloat = 2
+        let total = width * 4 + spacing * 3
+        for (i, bar) in bars.enumerated() {
+            bar.bounds = CGRect(x: 0, y: 0, width: width, height: bounds.height)
+            bar.position = CGPoint(x: (bounds.width - total) / 2 + CGFloat(i) * (width + spacing) + width / 2,
+                                   y: bounds.midY)
+        }
+        CATransaction.commit()
+    }
+
+    func update(playing: Bool, color: NSColor) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bars.forEach { $0.backgroundColor = color.cgColor }
+        CATransaction.commit()
+        guard playing != animating else { return }
+        animating = playing
+        let now = CACurrentMediaTime()
+        for (i, bar) in bars.enumerated() {
+            if playing {
+                let bounce = CABasicAnimation(keyPath: "transform.scale.y")
+                bounce.fromValue = Self.rest
+                bounce.toValue = 1
+                bounce.duration = Self.periods[i]
+                bounce.autoreverses = true
+                bounce.repeatCount = .infinity
+                bounce.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                bounce.beginTime = now - Double(i) * 0.17
+                bounce.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+                bar.add(bounce, forKey: "bounce")
+            } else {
+                bar.removeAnimation(forKey: "bounce")
             }
         }
     }
@@ -179,7 +352,7 @@ struct LivePill: View {
     @ObservedObject var timer: TimerModel
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
+        TimelineView(.periodic(from: .now, by: refresh)) { context in
             HStack(spacing: 6) {
                 switch pill {
                 case .timer:
@@ -217,6 +390,15 @@ struct LivePill: View {
         if case .classSoon(let next) = pill { return next.color }
         return Style.timer
     }
+
+    /// A countdown in seconds needs a tick a second; minutes and "Time's up" hardly any.
+    private var refresh: TimeInterval {
+        switch pill {
+        case .timer: return 1
+        case .classSoon: return 15
+        case .timerDone: return 3600
+        }
+    }
 }
 
 struct Ring: View {
@@ -252,7 +434,7 @@ struct DrawerContent: View {
                 pageView
                     .id(model.page)
                     .transition(.asymmetric(
-                        insertion: .offset(x: 26 * model.direction).combined(with: .opacity),
+                        insertion: .offset(x: 26 * model.direction).combined(with: .opacity).combined(with: .blur(6)),
                         removal: .opacity.animation(.easeOut(duration: 0.12))))
             }
             .frame(maxWidth: .infinity)
@@ -362,6 +544,19 @@ struct PillStyle: ButtonStyle {
     }
 }
 
+/// Finder icons, kept after the first look-up.
+enum Icons {
+    private static let cache = NSCache<NSString, NSImage>()
+
+    static func icon(for url: URL) -> NSImage {
+        let key = url.path as NSString
+        if let icon = cache.object(forKey: key) { return icon }
+        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        cache.setObject(icon, forKey: key)
+        return icon
+    }
+}
+
 struct Artwork: View {
     let image: NSImage?
     let size: CGFloat
@@ -443,7 +638,7 @@ struct MusicPage: View {
                     .buttonStyle(PressStyle())
                     .help(model.showLyrics ? "Hide lyrics" : "Show lyrics")
                     if let url = media.app?.appURL {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                        Image(nsImage: Icons.icon(for: url))
                             .resizable()
                             .frame(width: 18, height: 18)
                             .padding(.top, 1)
@@ -488,55 +683,89 @@ struct Placeholder: View {
     }
 }
 
-/// The progress bar (drag it to jump), times, and play/pause/skip.
-struct PlaybackBar: View {
+/// The progress bar (drag it to jump), times, and play/pause/skip. On the Lock Screen the
+/// times sit under the bar and two small buttons flank the controls.
+struct PlaybackBar<Leading: View, Trailing: View>: View {
     @ObservedObject var media: MediaController
-    @State private var scrub: Double?
+    var timesUnderBar = false
+    @ViewBuilder var leading: Leading
+    @ViewBuilder var trailing: Trailing
+    /// Where you're dragging to. It goes back to nil by itself when the drag ends or is cut
+    /// off, so the bar can never stay stuck.
+    @GestureState private var scrub: Double?
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { context in
             let duration = media.duration
             let position = scrub ?? media.position(at: context.date)
-            VStack(spacing: 4) {
+            VStack(spacing: timesUnderBar ? 3 : 4) {
                 if duration > 0 {
-                    GeometryReader { geo in
-                        let fraction = CGFloat(min(1, max(0, position / duration)))
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.16))
-                            Capsule().fill(Color.white).frame(width: max(5, geo.size.width * fraction))
-                        }
-                        .frame(height: scrub == nil ? 4 : 6)
-                        .frame(maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance: 0)
-                            .onChanged { drag in
-                                scrub = Double(min(1, max(0, drag.location.x / max(1, geo.size.width)))) * duration
-                            }
-                            .onEnded { _ in
-                                if let target = scrub { media.seek(to: target) }
-                                scrub = nil
-                            })
-                    }
-                    .frame(height: 10)
-                    .animation(.easeOut(duration: 0.15), value: scrub == nil)
+                    bar(position: position, duration: duration)
                 }
-                HStack(spacing: 0) {
-                    Text(duration > 0 ? Self.format(position) : "")
-                        .frame(width: 44, alignment: .leading)
-                    Spacer(minLength: 0)
-                    HStack(spacing: 22) {
-                        control("backward.fill", size: 12, action: media.previous)
-                        control(media.isPlaying ? "pause.fill" : "play.fill", size: 18, action: media.playPause)
-                        control("forward.fill", size: 12, action: media.next)
+                if timesUnderBar {
+                    HStack {
+                        Text(duration > 0 ? Self.format(position) : "")
+                        Spacer()
+                        Text(duration > 0 ? "-" + Self.format(max(0, duration - position)) : "")
                     }
-                    Spacer(minLength: 0)
-                    Text(duration > 0 ? "-" + Self.format(max(0, duration - position)) : "")
-                        .frame(width: 44, alignment: .trailing)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Style.secondary)
+                    HStack(spacing: 0) {
+                        leading.frame(width: 44, alignment: .leading)
+                        Spacer(minLength: 0)
+                        controls
+                        Spacer(minLength: 0)
+                        trailing.frame(width: 44, alignment: .trailing)
+                    }
+                    .padding(.top, 1)
+                } else {
+                    HStack(spacing: 0) {
+                        Text(duration > 0 ? Self.format(position) : "")
+                            .frame(width: 44, alignment: .leading)
+                        Spacer(minLength: 0)
+                        controls
+                        Spacer(minLength: 0)
+                        Text(duration > 0 ? "-" + Self.format(max(0, duration - position)) : "")
+                            .frame(width: 44, alignment: .trailing)
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Style.secondary)
                 }
-                .font(.system(size: 10, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(Style.secondary)
             }
+        }
+    }
+
+    private func bar(position: Double, duration: Double) -> some View {
+        GeometryReader { geo in
+            let fraction = CGFloat(min(1, max(0, position / duration)))
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.16))
+                Capsule().fill(Color.white).frame(width: max(5, geo.size.width * fraction))
+            }
+            .frame(height: scrub == nil ? 4 : 7)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .updating($scrub) { drag, scrub, _ in
+                    scrub = Self.time(at: drag.location.x, width: geo.size.width, duration: duration)
+                }
+                .onEnded { drag in
+                    media.seek(to: Self.time(at: drag.location.x, width: geo.size.width, duration: duration))
+                })
+        }
+        .frame(height: 10)
+        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: scrub == nil)
+    }
+
+    private var controls: some View {
+        HStack(spacing: 22) {
+            control("backward.fill", size: 12, action: media.previous)
+            control(media.isPlaying ? "pause.fill" : "play.fill", size: 18, action: media.playPause)
+                .contentTransition(.symbolEffect(.replace.downUp))
+                .animation(.snappy(duration: 0.25), value: media.isPlaying)
+            control("forward.fill", size: 12, action: media.next)
         }
     }
 
@@ -551,9 +780,19 @@ struct PlaybackBar: View {
         .buttonStyle(PressStyle())
     }
 
+    private static func time(at x: CGFloat, width: CGFloat, duration: Double) -> Double {
+        Double(min(1, max(0, x / max(1, width)))) * duration
+    }
+
     static func format(_ seconds: Double) -> String {
         let whole = Int(max(0, seconds))
         return String(format: "%d:%02d", whole / 60, whole % 60)
+    }
+}
+
+extension PlaybackBar where Leading == EmptyView, Trailing == EmptyView {
+    init(media: MediaController) {
+        self.init(media: media, timesUnderBar: false, leading: { EmptyView() }, trailing: { EmptyView() })
     }
 }
 
@@ -597,13 +836,16 @@ struct LyricsView: View {
     }
 }
 
-/// Lyrics that follow the song: the line being sung sits in the middle, bright; the strip
-/// slides up as the song goes on. Click a line to jump to it.
+/// Lyrics that follow the song: the line being sung sits in the middle, bright; the others
+/// fade (and, with `depth`, soften out of focus) the further away they are. The strip slides
+/// up as the song goes on. Click a line to jump to it.
 struct SyncedLyrics: View {
     let lines: [LyricLine]
     @ObservedObject var media: MediaController
-
-    static let rowHeight: CGFloat = 23
+    var centered = false
+    var fontSize: CGFloat = 14
+    var rowHeight: CGFloat = 23
+    var depth = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { context in
@@ -612,23 +854,31 @@ struct SyncedLyrics: View {
             GeometryReader { geo in
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
+                        let distance = abs(i - max(current, 0))
                         Text(line.text)
-                            .font(.system(size: 14, weight: .bold))
+                            .font(.system(size: fontSize, weight: .bold))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                            .foregroundStyle(i == current ? Color.white : (i < current ? Style.tertiary : Style.secondary))
-                            .scaleEffect(i == current ? 1 : 0.94, anchor: .leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .frame(height: Self.rowHeight)
+                            .minimumScaleFactor(0.7)
+                            .foregroundStyle(i == current ? Color.white : Color.white.opacity(fade(distance, past: i < current)))
+                            .scaleEffect(i == current ? 1 : 0.93, anchor: centered ? .center : .leading)
+                            .blur(radius: depth && i != current ? min(3.5, CGFloat(distance) * 0.9) : 0)
+                            .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+                            .frame(height: rowHeight)
                             .contentShape(Rectangle())
                             .onTapGesture { media.seek(to: line.time) }
                     }
                 }
-                .offset(y: geo.size.height * 0.42 - (CGFloat(max(current, 0)) + 0.5) * Self.rowHeight)
-                .animation(.easeInOut(duration: 0.45), value: current)
+                .offset(y: geo.size.height * (centered ? 0.5 : 0.42) - (CGFloat(max(current, 0)) + 0.5) * rowHeight)
+                .animation(.spring(response: 0.6, dampingFraction: 0.86), value: current)
             }
             .clipped()
         }
+    }
+
+    /// How bright a line is, by how far it is from the one being sung.
+    private func fade(_ distance: Int, past: Bool) -> Double {
+        let near = past ? 0.42 : 0.62
+        return max(0.16, near - 0.1 * Double(distance - 1))
     }
 }
 
@@ -993,7 +1243,7 @@ struct FileTile: View {
 
     var body: some View {
         VStack(spacing: 4) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+            Image(nsImage: Icons.icon(for: url))
                 .resizable()
                 .frame(width: 36, height: 36)
             Text(url.lastPathComponent)

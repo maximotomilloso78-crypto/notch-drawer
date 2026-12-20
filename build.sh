@@ -12,7 +12,7 @@ cd "$(dirname "$0")"
 APP_NAME="Notch Drawer"
 EXECUTABLE="NotchDrawer"
 BUNDLE_ID="${BUNDLE_ID:-app.notchdrawer.mac}"
-VERSION="2.0.0"
+VERSION="2.2.0"
 BUILD_NUMBER="$(date +%Y%m%d%H%M)"
 MIN_MACOS="14.0"
 ARCHS="${ARCHS:-$(uname -m)}"   # e.g. ARCHS="arm64 x86_64" for a universal build
@@ -75,8 +75,16 @@ install_app() {
       echo "  Install somewhere else instead, e.g.: INSTALL_DIR=~/Applications ./build.sh install" >&2
       exit 1
     fi
-    osascript -e "if application id \"$BUNDLE_ID\" is running then tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
-    sleep 0.5
+    osascript -e "with timeout of 3 seconds" \
+      -e "if application id \"$BUNDLE_ID\" is running then tell application id \"$BUNDLE_ID\" to quit" \
+      -e "end timeout" >/dev/null 2>&1 || true
+    # If the running copy doesn't quit (it can be stuck), stop it: only the copy running from here.
+    local tries=0
+    while pgrep -f "^$dest/Contents/MacOS/" >/dev/null && (( tries < 30 )); do
+      sleep 0.1; (( tries += 1 ))
+    done
+    pkill -f "^$dest/Contents/MacOS/" 2>/dev/null || true
+    sleep 0.3
     rm -rf "$dest"
   fi
   mkdir -p "$INSTALL_DIR"

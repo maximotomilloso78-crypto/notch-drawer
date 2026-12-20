@@ -8,26 +8,29 @@ final class CameraController: ObservableObject {
     @Published private(set) var isOn = false
     @Published private(set) var problem: Problem?
 
-    let session = AVCaptureSession()
+    /// Made the first time you open the Mirror, so the camera parts of macOS stay unloaded until then.
+    private(set) lazy var session: AVCaptureSession = {
+        let session = AVCaptureSession()
+        errorObserver = NotificationCenter.default.addObserver(
+            forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil
+        ) { [weak self] _ in
+            self?.sync()  // start again if it's meant to be on
+        }
+        return session
+    }()
     /// One preview for the app's whole life. Making and dropping a new one on every visit
     /// could leave the mirror black after a few goes.
-    let previewLayer: AVCaptureVideoPreviewLayer
+    private(set) lazy var previewLayer: AVCaptureVideoPreviewLayer = {
+        let layer = AVCaptureVideoPreviewLayer(session: session)
+        layer.videoGravity = .resizeAspectFill
+        return layer
+    }()
 
     private let queue = DispatchQueue(label: "notchdrawer.camera")
     private let lock = NSLock()
     private var wanted = false
     private var configured = false
     private var errorObserver: NSObjectProtocol?
-
-    init() {
-        previewLayer = AVCaptureVideoPreviewLayer(session: session)
-        previewLayer.videoGravity = .resizeAspectFill
-        errorObserver = NotificationCenter.default.addObserver(
-            forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil
-        ) { [weak self] _ in
-            self?.sync()  // start again if it's meant to be on
-        }
-    }
 
     func start() {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -65,6 +68,8 @@ final class CameraController: ObservableObject {
     /// Brings the camera in line with the latest request. Requests run in order on one queue
     /// and each looks at the newest wish, so quick on/off/on can't leave it stuck.
     private func sync() {
+        guard configured else { return }
+        let session = self.session
         queue.async { [self] in
             lock.lock()
             let want = wanted

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// A panel that can take clicks without bringing the app to the front.
@@ -14,19 +15,67 @@ final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+/// An invisible patch over the closed notch (and the bubble beside it). It only hears the
+/// pointer while the pointer is on it, so the app sleeps while you use the rest of the screen.
+final class SensorView: NSView {
+    var onHover: (Bool) -> Void = { _ in }
+    var onClick: () -> Void = {}
+    var onDragEnter: () -> Void = {}
+    var onDrop: ([URL]) -> Void = { _ in }
+    private var area: NSTrackingArea?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(white: 0, alpha: 0.01).cgColor  // can't be seen, but catches the pointer
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area { removeTrackingArea(area) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        self.area = area
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseEntered(with event: NSEvent) { onHover(true) }
+    override func mouseExited(with event: NSEvent) { onHover(false) }
+    override func mouseDown(with event: NSEvent) { onClick() }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        onDragEnter()
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                                                         options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        onDrop(urls)
+        return !urls.isEmpty
+    }
+}
+
 /// Places the drawer over the notch, and opens and closes it as the pointer comes and goes.
 ///
-/// The window is a fixed, transparent rectangle at the top of the screen. While the drawer is
-/// closed it ignores the mouse, so the menu bar under it works as usual; a global mouse monitor
-/// notices the pointer reaching the notch (or a bubble beside it). While it's open, a short timer
-/// checks whether the pointer has left, and two-finger sideways swipes switch pages.
+/// The drawer window is a fixed, transparent rectangle at the top of the screen. While it's
+/// closed it ignores the mouse, so the menu bar under it works as usual, and a small sensor
+/// window sits on the notch itself to notice the pointer or dragged files arriving. While the
+/// drawer is open, a slow timer checks whether the pointer has left, and two-finger sideways
+/// swipes switch pages.
 final class NotchController {
     let model: NotchModel
 
     private var panel: NotchPanel!
+    private var sensor: NotchPanel!
     private var midX: CGFloat = 0
     private var topY: CGFloat = 0
-    private var monitor: Any?
     private var scrollMonitor: Any?
     private var pollTimer: Timer?
     private var tickTimer: Timer?
@@ -34,33 +83,37 @@ final class NotchController {
     private var outsideSince: Date?
     private var holdUntil: Date?
     private var openedByDrag = false
-    private var dragStartCount = 0
-    private var draggingFiles = false
     private var swipeTotal: CGFloat = 0
     private var swipeUsed = false
+    private var watchers: Set<AnyCancellable> = []
 
     static let windowSize = CGSize(width: 1100, height: 300)
 
     init(model: NotchModel) {
         self.model = model
         buildPanel()
+        buildSensor()
         reposition()
-        monitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp]
-        ) { [weak self] event in self?.handle(event) }
+        // The sensor follows the notch as it widens for music, a battery flash or a bubble.
+        Publishers.MergeMany(model.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+                             model.media.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+                             model.timer.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+                             model.prefs.objectWillChange.map { _ in () }.eraseToAnyPublisher())
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in self?.placeSensor() }
+            .store(in: &watchers)
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             guard let self, self.model.isOpen, event.window === self.panel else { return event }
             return self.handleScroll(event) ? nil : event
         }
-        let tick = Timer(timeInterval: 30, repeats: true) { [weak self] _ in self?.model.tick() }
-        tick.tolerance = 5
+        let tick = Timer(timeInterval: 60, repeats: true) { [weak self] _ in self?.model.tick() }
+        tick.tolerance = 15
         RunLoop.main.add(tick, forMode: .common)
         tickTimer = tick
         model.tick()
     }
 
     deinit {
-        if let monitor { NSEvent.removeMonitor(monitor) }
         if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
     }
 
@@ -86,6 +139,31 @@ final class NotchController {
         self.panel = panel
     }
 
+    private func buildSensor() {
+        let sensor = NotchPanel(contentRect: NSRect(x: 0, y: 0, width: 200, height: 32),
+                                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        sensor.isOpaque = false
+        sensor.backgroundColor = .clear
+        sensor.hasShadow = false
+        sensor.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        sensor.isMovable = false
+        sensor.hidesOnDeactivate = false
+        sensor.animationBehavior = .none
+        sensor.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 4)  // just above the drawer
+        sensor.ignoresMouseEvents = false
+        let view = SensorView(frame: sensor.contentLayoutRect)
+        view.autoresizingMask = [.width, .height]
+        view.onHover = { [weak self] inside in
+            guard let self else { return }
+            if inside { self.scheduleOpen() } else { self.cancelOpen() }
+        }
+        view.onClick = { [weak self] in self?.open(page: self?.pageUnderPointer) }
+        view.onDragEnter = { [weak self] in self?.open(page: .files, byDrag: true) }
+        view.onDrop = { [weak self] urls in self?.model.tray.add(urls) }
+        sensor.contentView = view
+        self.sensor = sensor
+    }
+
     /// Puts the window over the notch of the built-in screen (or the top middle of the main screen).
     func reposition() {
         guard let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main ?? NSScreen.screens.first
@@ -105,6 +183,20 @@ final class NotchController {
         panel.setFrame(NSRect(x: midX - width / 2, y: topY - Self.windowSize.height,
                               width: width, height: Self.windowSize.height), display: true)
         panel.orderFrontRegardless()
+        placeSensor()
+    }
+
+    /// Covers the closed notch and its bubble; steps aside while the drawer is open.
+    private func placeSensor() {
+        guard !model.isOpen else {
+            if sensor.isVisible { sensor.orderOut(nil) }
+            return
+        }
+        var zone = rect(for: model.closedSize).insetBy(dx: -6, dy: 0)
+        zone.size.height += 4  // reach past the top edge, where the pointer stops
+        if let pill = pillZone { zone = zone.union(pill) }
+        if sensor.frame != zone { sensor.setFrame(zone, display: false) }
+        if !sensor.isVisible { sensor.orderFrontRegardless() }
     }
 
     // MARK: Where things are, in screen coordinates
@@ -113,68 +205,30 @@ final class NotchController {
         CGRect(x: midX - size.width / 2, y: topY - size.height, width: size.width, height: size.height)
     }
 
-    /// The closed notch, a little wider, and reaching just past the top edge.
-    private var hoverZone: CGRect {
-        let r = rect(for: model.closedSize)
-        return CGRect(x: r.minX - 8, y: r.minY - 2, width: r.width + 16, height: r.height + 6)
-    }
-
     /// The bubble beside the notch (timer or class reminder).
     private var pillZone: CGRect? {
         guard let pill = model.pill else { return nil }
         let center = midX + model.pillOffset(pill)
-        return CGRect(x: center - pill.width / 2 - 4, y: topY - model.notch.height - 2,
-                      width: pill.width + 8, height: model.notch.height + 6)
+        return CGRect(x: center - pill.width / 2 - 4, y: topY - model.notch.height,
+                      width: pill.width + 8, height: model.notch.height + 4)
     }
 
-    /// A bigger target while dragging files toward the notch.
-    private var dropZone: CGRect {
-        let r = rect(for: model.closedSize)
-        return CGRect(x: r.minX - 90, y: r.minY - 50, width: r.width + 180, height: r.height + 54)
+    /// Pointing at the bubble opens its page; pointing at the notch opens the last one.
+    private var pageUnderPointer: Page? {
+        guard let pill = model.pill, pillZone?.contains(NSEvent.mouseLocation) == true else { return nil }
+        return pill.page
     }
 
     // MARK: Opening
 
-    private func handle(_ event: NSEvent) {
-        let point = NSEvent.mouseLocation
-        switch event.type {
-        case .leftMouseDown:
-            dragStartCount = NSPasteboard(name: .drag).changeCount
-            draggingFiles = false
-        case .leftMouseUp:
-            draggingFiles = false
-        case .leftMouseDragged:
-            if !draggingFiles {
-                let board = NSPasteboard(name: .drag)
-                draggingFiles = board.changeCount != dragStartCount
-                    && board.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
-            }
-            if draggingFiles, !model.isOpen, dropZone.contains(point) {
-                open(page: .files, byDrag: true)
-            }
-        case .mouseMoved:
-            guard !model.isOpen else { return }
-            if hoverZone.contains(point) {
-                scheduleOpen(nil)
-            } else if let pill = model.pill, pillZone?.contains(point) == true {
-                scheduleOpen(pill.page)
-            } else {
-                cancelOpen()
-            }
-        default:
-            break
-        }
-    }
-
     /// Opens after a short pause, so passing through on the way to the menu bar doesn't trigger it.
-    private func scheduleOpen(_ page: Page?) {
+    private func scheduleOpen() {
         guard pendingOpen == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.pendingOpen = nil
-            let point = NSEvent.mouseLocation
-            if self.hoverZone.contains(point) || self.pillZone?.contains(point) == true {
-                self.open(page: page)
+            if self.sensor.frame.contains(NSEvent.mouseLocation) {
+                self.open(page: self.pageUnderPointer)
             }
         }
         pendingOpen = work
@@ -198,6 +252,7 @@ final class NotchController {
         model.willOpen(to: page)
         panel.ignoresMouseEvents = false
         model.isOpen = true
+        sensor.orderOut(nil)
         if model.prefs.haptics {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         }
@@ -218,6 +273,7 @@ final class NotchController {
             panel.orderOut(nil)
             panel.orderFrontRegardless()
         }
+        placeSensor()
     }
 
     /// Saves what the window currently shows (only its own content, no screen recording needed).
@@ -257,8 +313,8 @@ final class NotchController {
 
     private func startPolling() {
         pollTimer?.invalidate()
-        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.poll() }
-        timer.tolerance = 0.01
+        let timer = Timer(timeInterval: 1.0 / 12, repeats: true) { [weak self] _ in self?.poll() }
+        timer.tolerance = 0.02
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
     }

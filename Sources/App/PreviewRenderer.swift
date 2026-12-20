@@ -29,9 +29,9 @@ enum PreviewRenderer {
         }
 
         model.page = .music
-        shot("drawer-music.png")
+        shot("drawer-music.jpg")
         model.showLyrics = true
-        shot("drawer-lyrics.png")
+        shot("drawer-lyrics.jpg")
         model.showLyrics = false
         model.page = .schedule
         shot("drawer-schedule.png")
@@ -48,7 +48,43 @@ enum PreviewRenderer {
         model.isOpen = false
         timer.preview(remaining: 12 * 60 + 59, total: 15 * 60)
         shot("notch-closed.png", height: 60)
+        timer.reset()
+        model.peek = true
+        shot("notch-song.png", height: 84)
+        model.peek = false
+        model.showPower(PowerFlash(percent: 84, charging: true, pluggedIn: true), for: 1)
+        shot("notch-charging.png", height: 60)
+
+        lockShot(media, mode: .card, to: folder.appendingPathComponent("lock-card.jpg"))
+        lockShot(media, mode: .cover, reveal: 0.42, to: folder.appendingPathComponent("lock-reveal.jpg"))
+        lockShot(media, mode: .cover, to: folder.appendingPathComponent("lock-cover.jpg"))
+        lockShot(media, mode: .lyrics, to: folder.appendingPathComponent("lock-lyrics.jpg"))
         print("Rendered previews into \(folder.path)")
+    }
+
+    /// A made-up Lock Screen at 9:41: the wallpaper and clock, the player where it sits on screen.
+    private static func lockShot(_ media: MediaController, mode: LockMode, reveal: Double? = nil, to url: URL) {
+        let screen = CGSize(width: 1470, height: 956)  // a 13- or 14-inch MacBook screen
+        let state = LockState()
+        state.mode = mode
+        let time = Calendar.current.date(bySettingHour: 9, minute: 41, second: 0, of: Date()) ?? Date()
+        let view = ZStack(alignment: .bottom) {
+            LinearGradient(colors: [Color(red: 0.12, green: 0.16, blue: 0.32), Color(red: 0.36, green: 0.22, blue: 0.42),
+                                    Color(red: 0.78, green: 0.45, blue: 0.38)],
+                           startPoint: .top, endPoint: .bottom)
+            if mode == .card {
+                // macOS's own clock over the wallpaper.
+                LockClock(tint: .white, fixed: time)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else {
+                LockBackdrop(media: media, date: time) {}
+            }
+            LockScreenPlayer(media: media, state: state, reveal: reveal)
+                .padding(.bottom, screen.height * 0.25)
+        }
+        .frame(width: screen.width, height: screen.height)
+        .environment(\.isStill, true)
+        write(view, to: url, scale: 1.25)
     }
 
     private static func save(_ model: NotchModel, _ media: MediaController, _ prefs: Preferences, _ timer: TimerModel,
@@ -62,11 +98,17 @@ enum PreviewRenderer {
         }
         .frame(width: canvas.width, height: canvas.height)
         .environment(\.isStill, true)
+        write(view, to: url)
+    }
 
+    private static func write<V: View>(_ view: V, to url: URL, scale: CGFloat = 2) {
         let renderer = ImageRenderer(content: view)
-        renderer.scale = 2
+        renderer.scale = scale
+        // JPEG for the big soft pictures (a PNG of them is many megabytes), PNG for the small ones.
+        let jpeg = url.pathExtension == "jpg"
         guard let image = renderer.cgImage,
-              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+              let png = NSBitmapImageRep(cgImage: image).representation(
+                  using: jpeg ? .jpeg : .png, properties: jpeg ? [.compressionFactor: 0.88] : [:]) else {
             print("Couldn't render \(url.lastPathComponent)")
             return
         }

@@ -1,5 +1,5 @@
 import AppKit
-import CoreServices
+import ImageIO
 
 enum MusicApp: String, CaseIterable {
     case spotify = "com.spotify.client"
@@ -45,6 +45,8 @@ final class MediaController: ObservableObject {
     @Published private(set) var artwork: NSImage?
     /// The cover's main color, for the glow.
     @Published private(set) var tint: NSColor?
+    /// Three colors from the cover, for the moving light behind the player.
+    @Published private(set) var palette: [NSColor] = []
     /// Seconds; 0 when unknown.
     @Published private(set) var duration: Double = 0
     @Published private(set) var positionBase: Double = 0
@@ -59,7 +61,10 @@ final class MediaController: ObservableObject {
 
     private var trackKey = ""
     private var observers: [NSObjectProtocol] = []
-    private let scripts = DispatchQueue(label: "notchdrawer.applescript")
+    /// Buttons and quiet checks each get their own line of scripts, so a slow check never
+    /// holds up a button.
+    private let commands = ScriptLine("notchdrawer.commands")
+    private let reads = ScriptLine("notchdrawer.reads")
 
     init(listen: Bool = true) {
         guard listen else { return }
@@ -124,6 +129,7 @@ final class MediaController: ObservableObject {
         trackKey = key
         artwork = nil
         tint = nil
+        palette = []
         lyrics = .idle
         loadArtwork(source, key: key, trackID: trackID, artworkURL: artworkURL)
         if lyricsWanted { loadLyricsIfNeeded() }
@@ -136,6 +142,7 @@ final class MediaController: ObservableObject {
         isPlaying = false
         artwork = nil
         tint = nil
+        palette = []
         duration = 0
         positionBase = 0
         lyrics = .idle
@@ -150,7 +157,6 @@ final class MediaController: ObservableObject {
             return
         }
         let target = app.flatMap { running.contains($0) ? $0 : nil } ?? running[0]
-        if !askPermission && !Self.mayControl(target) { return }
 
         let script: String
         switch target {
@@ -171,7 +177,7 @@ final class MediaController: ObservableObject {
             end tell
             """
         }
-        run(script) { [weak self] result in
+        run(script, on: target, onlyIfAllowed: !askPermission) { [weak self] result in
             guard let self, let result else { return }
             if result.numberOfItems == 1, result.atIndex(1)?.stringValue == "stopped" {
                 if self.app == target { self.clear() }
@@ -208,9 +214,9 @@ final class MediaController: ObservableObject {
             }.resume()
         case .music:
             // Only ask Music for its artwork once we're allowed to, so no dialog pops up out of nowhere.
-            guard Self.mayControl(.music) else { return }
-            run(#"tell application id "com.apple.Music" to get data of artwork 1 of current track"#) { [weak self] result in
-                guard let data = result?.data, let image = NSImage(data: data) else { return }
+            run(#"tell application id "com.apple.Music" to get data of artwork 1 of current track"#,
+                on: .music, onlyIfAllowed: true) { [weak self] result in
+                guard let data = result?.data, let image = Self.cover(from: data) else { return }
                 self?.setArtwork(image, key: key)
             }
         }
@@ -225,15 +231,81 @@ final class MediaController: ObservableObject {
 
     private func fetchImage(_ url: URL, key: String) {
         URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-            guard let data, let image = NSImage(data: data) else { return }
+            guard let data, let image = Self.cover(from: data) else { return }
             DispatchQueue.main.async { self?.setArtwork(image, key: key) }
         }.resume()
+    }
+
+    /// Decodes a cover no bigger than it's ever shown (Music's can be thousands of pixels wide).
+    static func cover(from data: Data, maxPixels: Int = 560) -> NSImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceShouldCacheImmediately: true,
+                  kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+              ] as CFDictionary) else { return nil }
+        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
     }
 
     private func setArtwork(_ image: NSImage, key: String) {
         guard trackKey == key else { return }
         artwork = image
         tint = Self.tint(of: image)
+        palette = Self.palette(of: image, tint: tint)
+    }
+
+    /// Three colors from different parts of the cover, the most colorful first, made bright
+    /// enough to glow. Falls back to shades of the main color for plain covers.
+    static func palette(of image: NSImage, tint: NSColor?) -> [NSColor] {
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return [] }
+        let side = 3
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let drawn: Bool = pixels.withUnsafeMutableBytes { buffer in
+            guard let ctx = CGContext(data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                                      bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.interpolationQuality = .high
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard drawn else { return [] }
+        struct Swatch { var hue, saturation, brightness: CGFloat }
+        var swatches: [Swatch] = []
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let color = NSColor(srgbRed: CGFloat(pixels[i]) / 255, green: CGFloat(pixels[i + 1]) / 255,
+                                blue: CGFloat(pixels[i + 2]) / 255, alpha: 1)
+            var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            color.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+            swatches.append(Swatch(hue: h, saturation: s, brightness: b))
+        }
+        swatches.sort { $0.saturation * $0.brightness > $1.saturation * $1.brightness }
+        var picked: [Swatch] = []
+        for swatch in swatches where swatch.saturation > 0.12 {
+            let distinct = picked.allSatisfy { other in
+                let d = abs(swatch.hue - other.hue)
+                return min(d, 1 - d) > 0.06
+            }
+            if distinct { picked.append(swatch) }
+            if picked.count == 3 { break }
+        }
+        // Plain or grey covers: shades around the main color.
+        if let base = picked.first ?? tint.map({ color -> Swatch in
+            var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            color.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+            return Swatch(hue: h, saturation: s, brightness: b)
+        }) {
+            var shift: CGFloat = 0.07
+            while picked.count < 3 {
+                picked.append(Swatch(hue: (base.hue + shift + 1).truncatingRemainder(dividingBy: 1),
+                                     saturation: base.saturation, brightness: base.brightness))
+                shift = -shift * 1.6
+            }
+        }
+        return picked.prefix(3).map {
+            NSColor(hue: $0.hue, saturation: min(1, max(0.35, $0.saturation * 1.25)),
+                    brightness: min(0.95, max(0.7, $0.brightness * 1.1)), alpha: 1)
+        }
     }
 
     /// The cover's most colorful average, brightened so it glows on black.
@@ -295,7 +367,7 @@ final class MediaController: ObservableObject {
             return
         }
         var request = URLRequest(url: url, timeoutInterval: 10)
-        request.setValue("NotchDrawer/2.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("NotchDrawer/2.2", forHTTPHeaderField: "User-Agent")
         URLSession.shared.dataTask(with: request) { data, response, _ in
             var result: Lyrics?
             if let data, (response as? HTTPURLResponse)?.statusCode == 200,
@@ -360,7 +432,8 @@ final class MediaController: ObservableObject {
         guard let target = app, target.isRunning else { return }
         positionBase = seconds
         positionDate = Date()
-        run(String(format: "tell application id \"%@\" to set player position to %.2f", target.rawValue, seconds)) { _ in }
+        run(String(format: "tell application id \"%@\" to set player position to %.2f", target.rawValue, seconds),
+            on: target) { _ in }
     }
 
     /// Opens Spotify if it's installed, else Apple Music.
@@ -377,17 +450,22 @@ final class MediaController: ObservableObject {
 
     private func command(_ verb: String) {
         guard let target = app ?? MusicApp.allCases.first(where: \.isRunning), target.isRunning else { return }
-        run("tell application id \"\(target.rawValue)\" to \(verb)") { _ in }
+        run("tell application id \"\(target.rawValue)\" to \(verb)", on: target) { _ in }
     }
 
     // MARK: AppleScript
 
     /// Runs a script off the main thread (it waits while macOS asks for permission).
-    private func run(_ source: String, completion: @escaping (NSAppleEventDescriptor?) -> Void) {
-        scripts.async { [weak self] in
+    /// With `onlyIfAllowed`, it only runs once controlling the player has worked in this
+    /// version of the app, so a quiet check never makes a permission dialog pop up.
+    private func run(_ source: String, on player: MusicApp, onlyIfAllowed: Bool = false,
+                     completion: @escaping (NSAppleEventDescriptor?) -> Void) {
+        if onlyIfAllowed && !Self.isAllowed(player) { return }
+        (onlyIfAllowed ? reads : commands).run { [weak self] in
             var error: NSDictionary?
             let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
             let refused = (error?[NSAppleScript.errorNumber] as? Int) == -1743  // errAEEventNotPermitted
+            if error == nil || refused { Self.remember(player, allowed: !refused) }
             DispatchQueue.main.async {
                 if refused { self?.blocked = true }
                 completion(error == nil ? result : nil)
@@ -395,16 +473,20 @@ final class MediaController: ObservableObject {
         }
     }
 
-    /// Whether macOS already lets us control the app, without asking.
-    static func mayControl(_ player: MusicApp) -> Bool {
-        var target = AEAddressDesc()
-        let made = player.rawValue.withCString { pointer in
-            AECreateDesc(DescType(typeApplicationBundleID), pointer, strlen(pointer), &target)
-        }
-        guard made == noErr else { return false }
-        defer { AEDisposeDesc(&target) }
-        let status = AEDeterminePermissionToAutomateTarget(&target, AEEventClass(typeWildCard), AEEventID(typeWildCard), false)
-        return status == noErr
+    /// Whether controlling the player has worked before (in this build: macOS asks again after
+    /// each update of an app that isn't signed by a developer account).
+    private static func allowedKey(_ player: MusicApp) -> String {
+        "allowed.\(player.rawValue).\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")"
+    }
+
+    /// Only what we've seen work. (macOS's own "may I?" check can hang for good, and
+    /// everything waiting behind it with it, so it isn't used.)
+    private static func isAllowed(_ player: MusicApp) -> Bool {
+        UserDefaults.standard.object(forKey: allowedKey(player)) as? Bool ?? false
+    }
+
+    private static func remember(_ player: MusicApp, allowed: Bool) {
+        UserDefaults.standard.set(allowed, forKey: allowedKey(player))
     }
 
     // MARK: Previews
@@ -418,11 +500,49 @@ final class MediaController: ObservableObject {
         media.isPlaying = true
         media.artwork = artwork
         media.tint = artwork.flatMap(tint(of:))
+        media.palette = artwork.map { palette(of: $0, tint: media.tint) } ?? []
         media.duration = duration
         media.positionBase = position
         media.positionDate = Date()
         media.lyrics = .synced(lyrics)
         media.trackKey = "preview"
         return media
+    }
+}
+
+/// Runs scripts one after another. If one hangs (talking to another app can wait forever),
+/// the next one starts on a fresh line instead of waiting behind it.
+final class ScriptLine: @unchecked Sendable {
+    private let label: String
+    private let patience: TimeInterval
+    private let lock = NSLock()
+    private var queue: DispatchQueue
+    private var busySince: Date?
+
+    init(_ label: String, patience: TimeInterval = 3) {
+        self.label = label
+        self.patience = patience
+        queue = DispatchQueue(label: label)
+    }
+
+    func run(_ work: @escaping () -> Void) {
+        lock.lock()
+        if let busySince, Date().timeIntervalSince(busySince) > patience {
+            queue = DispatchQueue(label: label)  // leave the stuck one behind
+            self.busySince = nil
+        }
+        let line = queue
+        lock.unlock()
+        line.async { [self] in
+            mark(line, busy: true)
+            work()
+            mark(line, busy: false)
+        }
+    }
+
+    private func mark(_ line: DispatchQueue, busy: Bool) {
+        lock.lock()
+        if queue === line { busySince = busy ? Date() : nil }
+        lock.unlock()
     }
 }

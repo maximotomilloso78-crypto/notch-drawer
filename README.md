@@ -3,14 +3,14 @@
 A clean little drawer that slides out of your MacBook's notch. Point at the notch
 to open it, and swipe sideways with two fingers to flip through its pages.
 
-![Notch Drawer playing music](docs/drawer-music.png)
+![Notch Drawer playing music](docs/drawer-music.jpg)
 
 ## Pages
 
-- **Music.** The song playing in Spotify or Apple Music: the cover with a soft glow
-  in its color, a progress bar you can drag to jump around, and play, pause and skip.
-  Tap the speech bubble for lyrics that move along with the song, then click any line
-  to jump to it.
+- **Music.** The song playing in Spotify or Apple Music: the cover, with light in its
+  colors drifting slowly behind it, a progress bar you can drag to jump around, and play,
+  pause and skip. Tap the speech bubble for lyrics that move along with the song, then
+  click any line to jump to it.
 - **Schedule.** Your next class from
   [Timetable Widget](https://github.com/maximotomilloso78-crypto/timetable-widget),
   the rest of that day, and the day as a timeline with a red dot for now.
@@ -22,7 +22,7 @@ to open it, and swipe sideways with two fingers to flip through its pages.
 
 | Lyrics | Schedule |
 | --- | --- |
-| ![Lyrics](docs/drawer-lyrics.png) | ![Schedule](docs/drawer-schedule.png) |
+| ![Lyrics](docs/drawer-lyrics.jpg) | ![Schedule](docs/drawer-schedule.png) |
 | **Timer** | **Files** |
 | ![Timer](docs/drawer-timer.png) | ![Files](docs/drawer-files.png) |
 
@@ -30,11 +30,57 @@ to open it, and swipe sideways with two fingers to flip through its pages.
 
 ![Closed notch with music and a timer](docs/notch-closed.png)
 
-- While a song plays, its cover sits left of the notch and bars move on the right.
+- While a song plays, its cover sits left of the notch, bars move on the right, and the
+  notch glows softly in the album's color.
+- When a new song starts, the notch reaches down for a moment to show its name.
 - A running timer shows as a countdown bubble.
 - Ten minutes before a class, a bubble shows its name and how long until it starts.
+- When you plug in, the notch widens and glows green for a moment: the battery fills up
+  on the left and the charge rolls up on the right. It warns you the same way at 20, 10
+  and 5 percent.
+
+| New song | Charging |
+| --- | --- |
+| ![A new song's name under the notch](docs/notch-song.png) | ![Charging](docs/notch-charging.png) |
 
 Turn pages and bubbles on or off with the gear in the drawer.
+
+### On the Lock Screen
+
+While your Mac is locked and a song is on, a small frosted player shows on the Lock Screen,
+tinted by the album.
+
+![Lock Screen player](docs/lock-card.jpg)
+
+Tap the cover button and the cover rises out of the card as a row of bars that merge into
+it, while the whole screen turns the album's colors, clock and all. Tap the speech bubble and
+the cover slides left to make room for the lyrics: big, left-aligned, the line being sung in
+focus and the rest blurred around it. Tap the cover or anywhere else to close it.
+
+| Rising | Cover | Lyrics |
+| --- | --- | --- |
+| ![The cover rising as bars](docs/lock-reveal.jpg) | ![Lock Screen with the cover](docs/lock-cover.jpg) | ![Lock Screen with lyrics](docs/lock-lyrics.jpg) |
+
+## Light on your Mac
+
+Notch Drawer sleeps until you need it. With the drawer closed it uses almost no CPU, and
+about 11 MB of memory after it starts (around 30 MB once you've used the drawer).
+
+- It doesn't watch your mouse. A tiny invisible patch sits on the notch, and macOS only
+  tells the app when the pointer or a dragged file reaches it.
+- The bars beside the notch and the drifting album light are animated by macOS's graphics
+  system, so the app doesn't wake up for every frame. The moving light only runs while you
+  look at the music page.
+- There are no moving bars on the frosted Lock Screen card: over frosted glass, every frame
+  of them makes macOS redo the blur.
+- The album-colored Lock Screen is still and covers everything, so macOS has less to draw
+  with it open than without.
+- Memory the app is done with goes back to macOS as soon as the drawer or the Lock Screen
+  player closes.
+- The camera parts of macOS load only when you first open the Mirror.
+- Album covers are shrunk to the size they're shown at, and the settings window is let go
+  when you close it.
+- Plugging in and battery changes come from macOS as they happen; nothing is checked on a timer.
 
 ## Install
 
@@ -71,6 +117,8 @@ the song and the buttons), and, when you open the Mirror, whether it may use the
 - Lyrics are fetched only when you turn them on: the song's name and artist are sent
   to [LRCLIB](https://lrclib.net), a free lyrics library.
 - The Mirror never records or saves anything.
+- The Lock Screen player shows the song to anyone at your Mac, and its buttons work while
+  it's locked. Turn it off in settings if you'd rather not.
 - The shelf only remembers where your files are; the files stay where they were.
 
 ## Build commands
@@ -91,10 +139,16 @@ puts it into an app bundle and signs it.
 
 - The drawer is a borderless, see-through window just above the menu bar. While it's
   closed it ignores the mouse, so the menu bar under it works as usual.
-- A mouse monitor notices the pointer reaching the notch (this needs no permission).
-  Dragging files toward the notch opens the Files page.
+- A second, invisible window the size of the notch notices the pointer (with a tracking
+  area) and dragged files (as a drop target). This needs no permission.
 - Spotify and Music announce every song change, so following along needs no permission.
   The buttons, the progress bar and the starting position use AppleScript.
+- The colors come from the cover, shrunk to 3 by 3 pixels: the three most colorful,
+  different-looking ones.
+- The Lock Screen player moves its window into a layer macOS draws above the Lock Screen.
+  That uses private parts of macOS, looked up while the app runs, the same way as the
+  open-source [SkyLightWindow](https://github.com/Lakr233/SkyLightWindow) (MIT). A macOS
+  update could stop it from working; the rest of the app doesn't depend on it.
 
 ```
 Sources/App/
@@ -106,6 +160,9 @@ Sources/App/
   Timer.swift           the countdown
   Camera.swift          the mirror
   Tray.swift            the file shelf and AirDrop
+  Power.swift           plugging in and the battery
+  LockScreen.swift      the Lock Screen player
+  Effects.swift         the drifting album light, blur, transitions
   UpNext.swift          reads your Timetable Widget schedule
   SettingsView.swift    settings
   PreviewRenderer.swift draws the README screenshots

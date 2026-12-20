@@ -29,6 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var camera = CameraController()
     private lazy var timer = TimerModel()
     private var notch: NotchController?
+    private var power: PowerMonitor?
+    private var lockScreen: LockScreenController?
     private var settingsWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -40,12 +42,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         notch = controller
 
+        let power = PowerMonitor()
+        power.onChange = { [weak model] new, old in model?.powerChanged(to: new, from: old) }
+        self.power = power
+        lockScreen = LockScreenController(model: model)
+        Memory.trimSoon(after: 5)  // what starting up needed and no longer does
+
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak controller] _ in controller?.reposition() }
 
         let args = CommandLine.arguments
-        if args.contains("--open") {
+        if args.contains("--charging") {
+            // For checking the design: `--charging [percent]` shows the plugged-in flash.
+            let percent = args.firstIndex(of: "--charging").flatMap { args.indices.contains($0 + 1) ? Int(args[$0 + 1]) : nil }
+            model.showPower(PowerFlash(percent: percent ?? power.state?.percent ?? 84, charging: true, pluggedIn: true), for: 6)
+        } else if args.contains("--lock-preview") {
+            // For checking the design: shows the Lock Screen player for 10 seconds as if the Mac were
+            // locked. `--lock-preview cover` or `--lock-preview lyrics` opens that after a moment.
+            let next = args.firstIndex(of: "--lock-preview").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+            let mode: LockMode = next == "cover" ? .cover : (next == "lyrics" ? .lyrics : .card)
+            lockScreen?.preview(seconds: 10, mode: mode, snapshot: args.firstIndex(of: "--snapshot").flatMap {
+                args.indices.contains($0 + 1) ? URL(fileURLWithPath: args[$0 + 1]) : nil
+            })
+        } else if args.contains("--open") {
             // For checking the design without hovering: `--open [--page timer] [--snapshot file.png]`.
             let page = args.firstIndex(of: "--page").flatMap { args.indices.contains($0 + 1) ? Page(rawValue: args[$0 + 1]) : nil }
             controller.open(page: page, holdFor: 15)
@@ -78,6 +98,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.contentView = NSHostingView(rootView: SettingsView(prefs: prefs))
             window.center()
             settingsWindow = window
+            // Let it go when closed, so it takes no memory until it's opened again.
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) {
+                [weak self] _ in
+                DispatchQueue.main.async { self?.settingsWindow = nil }
+            }
         }
         NSApp.activate()
         settingsWindow?.makeKeyAndOrderFront(nil)
