@@ -84,6 +84,25 @@ about 11 MB of memory after it starts (around 30 MB once you've used the drawer)
 
 ## Install
 
+### Download
+
+1. Download **[Notch-Drawer.zip](https://github.com/maximotomilloso78-crypto/notch-drawer/releases/latest/download/Notch-Drawer.zip)**.
+   It runs on macOS 14 Sonoma or later, on Apple silicon and Intel Macs.
+2. Unzip it and drag **Notch Drawer** into your **Applications** folder.
+3. Open it. The first time, macOS says it can't check the app for malicious software,
+   because it isn't signed with a paid Apple developer account. Go to
+   **System Settings → Privacy & Security**, scroll down and click **Open Anyway**
+   next to Notch Drawer. You only do this once.
+
+If macOS still won't open it (or says it's damaged), run this in Terminal and open it again.
+It removes the "downloaded from the internet" mark macOS put on the app:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/Notch Drawer.app"
+```
+
+### Build it yourself
+
 You need **macOS 14 Sonoma or later** and Apple's free **Command Line Tools**
 (you don't need the full Xcode app):
 
@@ -100,14 +119,13 @@ cd notch-drawer
 ```
 
 This builds `Notch Drawer.app`, copies it to `/Applications` and opens it. It never
-replaces a different app that happens to have the same name. It's made for Macs
-with a notch; on other screens it sits in the middle of the menu bar.
+replaces a different app that happens to have the same name.
 
-The first time, macOS asks whether Notch Drawer may control Spotify or Music (for
-the song and the buttons), and, when you open the Mirror, whether it may use the camera.
+### The first time
 
-> The app is signed ad hoc for your own Mac. To use it on another Mac, run
-> `./build.sh install` there.
+Notch Drawer is made for Macs with a notch; on other screens it sits in the middle of
+the menu bar. macOS asks whether it may control Spotify or Music (for the song and the
+buttons), and, when you open the Mirror, whether it may use the camera.
 
 ## Privacy
 
