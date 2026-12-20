@@ -337,6 +337,8 @@ struct LockScreenPlayer: View {
     @ObservedObject var state: LockState
     /// For still pictures: how far the cover has risen (0 to 1).
     var reveal: Double? = nil
+    /// For still pictures: how far the lyrics have come in (0 to 1).
+    var lyricsReveal: Double? = nil
     @Environment(\.isStill) private var isStill
     /// The big cover stays on screen while it sinks back into the card.
     @State private var coverShown = false
@@ -359,6 +361,7 @@ struct LockScreenPlayer: View {
                 if state.mode == .lyrics {
                     LockLyrics(media: media)
                         .frame(width: LockLayout.lyricsWidth, height: LockLayout.column)
+                        .modifier(StillFade(amount: lyricsReveal))
                         .transition(.asymmetric(
                             insertion: .blur(16).combined(with: .opacity).combined(with: .offset(x: 40))
                                 .animation(.easeOut(duration: 0.55).delay(0.12)),
@@ -679,5 +682,21 @@ enum LyricMetrics {
         if cache.count > 6 { cache.removeAll() }
         cache[key] = measured
         return measured
+    }
+}
+
+/// In still pictures, a step of the lyrics coming in: blurred, faded and further right at 0.
+private struct StillFade: ViewModifier {
+    let amount: Double?
+
+    func body(content: Content) -> some View {
+        if let amount {
+            content
+                .opacity(amount)
+                .blur(radius: (1 - amount) * 16)
+                .offset(x: (1 - amount) * 40)
+        } else {
+            content
+        }
     }
 }

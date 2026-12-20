@@ -1,4 +1,29 @@
-# Notch Drawer
+<p align="center">
+  <img src="docs/icon.png" width="128" alt="Notch Drawer icon">
+</p>
+
+<h1 align="center">Notch Drawer</h1>
+
+<p align="center">
+  <b>A free, open-source Dynamic Island for your MacBook's notch.</b><br>
+  Music with live lyrics, a Lock Screen player, a charging bubble, your class schedule,<br>a timer, a mirror and a file shelf with AirDrop.
+</p>
+
+<p align="center">
+  <a href="https://github.com/maximotomilloso78-crypto/notch-drawer/releases/latest/download/Notch-Drawer.zip"><img src="https://img.shields.io/badge/Download_for_macOS-111111?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/maximotomilloso78-crypto/notch-drawer/releases/latest"><img src="https://img.shields.io/github/v/release/maximotomilloso78-crypto/notch-drawer?label=version&color=111111" alt="Latest version"></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B-111111" alt="macOS 14 or later">
+  <img src="https://img.shields.io/badge/Apple_silicon_%26_Intel-111111" alt="Apple silicon and Intel">
+  <img src="https://img.shields.io/badge/price-free-2ea44f" alt="Free">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/maximotomilloso78-crypto/notch-drawer?color=111111" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <img src="docs/lock-screen.gif" width="760" alt="The Lock Screen player: the cover rises out of the card as bars, then the lyrics slide in beside it">
+</p>
 
 A clean little drawer that slides out of your MacBook's notch. Point at the notch
 to open it, and swipe sideways with two fingers to flip through its pages.
