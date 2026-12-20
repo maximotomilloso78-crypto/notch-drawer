@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A free, open-source Dynamic Island for your MacBook's notch.</b><br>
-  Music with live lyrics, a Lock Screen player, a charging bubble, your class schedule,<br>a timer, a mirror and a file shelf with AirDrop.
+  Music with live lyrics, a Lock Screen player, a charging bubble, your class schedule, a timer, a mirror and a file shelf with AirDrop.
 </p>
 
 <p align="center">
