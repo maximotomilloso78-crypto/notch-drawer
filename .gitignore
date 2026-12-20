@@ -1,0 +1,32 @@
+# Build output
+build/
+DerivedData/
+*.xcarchive
+
+# macOS / editor clutter
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.vscode/
+.idea/
+*.swp
+xcuserdata/
+*.xcuserstate
+.swiftpm/
+
+# Secrets and signing material — never commit these
+.env
+.env.*
+*.env
+*.pem
+*.key
+*.p8
+*.p12
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile
+secrets.*
+credentials.*
+

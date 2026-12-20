@@ -1,0 +1,85 @@
+import AppKit
+import SwiftUI
+
+@main
+enum NotchDrawerMain {
+    static func main() {
+        let args = CommandLine.arguments
+        // `NotchDrawer --render <folder>` draws the drawer with sample data into PNGs (for the README).
+        if let i = args.firstIndex(of: "--render"), args.indices.contains(i + 1) {
+            _ = NSApplication.shared
+            MainActor.assumeIsolated {
+                PreviewRenderer.render(into: URL(fileURLWithPath: args[i + 1], isDirectory: true))
+            }
+            return
+        }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)  // no Dock icon: it lives in the notch
+        app.delegate = AppDelegate.shared
+        app.run()
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    static let shared = AppDelegate()
+
+    private let prefs = Preferences.shared
+    private lazy var media = MediaController()
+    private lazy var tray = TrayStore()
+    private lazy var camera = CameraController()
+    private lazy var timer = TimerModel()
+    private var notch: NotchController?
+    private var settingsWindow: NSWindow?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let model = NotchModel(prefs: prefs, media: media, tray: tray, camera: camera, timer: timer)
+        let controller = NotchController(model: model)
+        model.openSettings = { [weak self, weak controller] in
+            controller?.close()
+            self?.showSettings()
+        }
+        notch = controller
+
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak controller] _ in controller?.reposition() }
+
+        let args = CommandLine.arguments
+        if args.contains("--open") {
+            // For checking the design without hovering: `--open [--page timer] [--snapshot file.png]`.
+            let page = args.firstIndex(of: "--page").flatMap { args.indices.contains($0 + 1) ? Page(rawValue: args[$0 + 1]) : nil }
+            controller.open(page: page, holdFor: 15)
+            if let i = args.firstIndex(of: "--snapshot"), args.indices.contains(i + 1) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    controller.snapshot(to: URL(fileURLWithPath: args[i + 1]))
+                }
+            }
+        } else if !UserDefaults.standard.bool(forKey: "launchedBefore") {
+            UserDefaults.standard.set(true, forKey: "launchedBefore")
+            showSettings()
+            controller.open(holdFor: 2.5)  // show where it lives
+        }
+    }
+
+    /// Opening the app again (from Finder or Spotlight) shows its settings, since it has no Dock icon.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showSettings()
+        return false
+    }
+
+    func showSettings() {
+        if settingsWindow == nil {
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 460, height: 600),
+                styleMask: [.titled, .closable, .miniaturizable],
+                backing: .buffered, defer: false)
+            window.title = "Notch Drawer"
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: SettingsView(prefs: prefs))
+            window.center()
+            settingsWindow = window
+        }
+        NSApp.activate()
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+}
